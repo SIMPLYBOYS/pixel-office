@@ -1731,8 +1731,8 @@ function paintCodexModelRow(workingNow) {
     sel.dataset.sig = sig;
     sel.value = eff;   // 預選目前記住的那個，不是一律空白（否則選過之後畫面看不出來）
   }
-  sel.disabled = workingNow;
-  sel.onchange = () => updateComposer();
+  sel.disabled = false;   // 工作中也能選：記下來，下一件任務生效
+  sel.onchange = () => savePick('model', 'codex', sel.value);
   const pick = sel.value, used = modelInfo.codex_models?.[selected];
   const desc = list.find(m => m.id === pick)?.description;
   $('modelNote').textContent =
@@ -1789,8 +1789,8 @@ function paintEffortRow(workingNow) {
     sel.dataset.sig = sig;
     sel.value = picked;   // 預選記住的那個——選過之後畫面要看得出來
   }
-  sel.disabled = workingNow;
-  sel.onchange = () => updateComposer();
+  sel.disabled = false;
+  sel.onchange = () => savePick('effort', eng, sel.value);
   const pick = sel.value;
   $('effortNote').textContent = (
     pick === reset ? '這次派工收回選過的力度，改用預設'
@@ -1798,6 +1798,20 @@ function paintEffortRow(workingNow) {
     : pick ? `目前會用 ${pick}`
     : `沒指定：交給 ${engName}${model ? `（${model}）` : ''} 自己的預設`)
     + (none ? `　（${model} 不收思考力度：選了也不會送）` : '');
+}
+
+// 模型、思考力度選了就記下（2026-12-04 回報：以前要派一件任務才生效，想改回去也得先讓員工跑一件事）
+async function savePick(kind, eng, value) {
+  if (!selected) return;
+  let r;
+  try {
+    r = await (await fetch('/office/pick', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agent: selected, engine: eng, [kind]: value }) })).json();
+  } catch { r = { ok: false, error: '橋沒有回應' }; }
+  const what = kind === 'model' ? '模型' : '思考力度';
+  $('hint').textContent = r.ok ? `${what}已更新${agentsData[selected]?.busy ? '，下一件任務生效' : '，派工就會用它'}` : `⛔ ${what}沒改成：${r.error}`;
+  $('hint').classList.toggle('err', !r.ok);
+  await loadModels();
 }
 
 function paintModelRow(a, workingNow) {
@@ -1831,8 +1845,8 @@ function paintModelRow(a, workingNow) {
     sel.dataset.sig = sig;
     sel.value = picked;   // 預選記住的那個（沒有就空白＝預設）——選過之後畫面要看得出來
   }
-  sel.disabled = workingNow;
-  sel.onchange = () => updateComposer();
+  sel.disabled = false;
+  sel.onchange = () => savePick('model', cli ? 'cli' : 'cogito', sel.value);
   const pick = sel.value;
   const used = (cli ? modelInfo.cli_models : modelInfo.cogito_models)?.[selected];
   $('modelNote').textContent =

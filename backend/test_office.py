@@ -538,6 +538,7 @@ def run() -> None:
     skill_proposals()
     employee_memory()
     waits_and_usage()
+    pick_now()
     isolation_at_import()
     stay_put()
     state_save_retry()
@@ -1910,6 +1911,38 @@ for o in out:
             main.cli_caps.clear()      # 假 CLI 的能力別留在真實 state 裡
             main.cli_model.pop("p05", None)
             main.save_state()
+
+
+def pick_now() -> None:
+    """模型／思考力度選了就記下（2026-12-04 回報：以前要派一件任務才生效，想改回去也得先跑一件事）。
+    三個引擎各記各的、「還原」收回、驗證照派工那套。"""
+    aid = "p05"
+    old_list = main.codex_model_list
+    main.codex_model_list = lambda: [{"id": "gpt-luna", "name": "Luna", "description": "", "efforts": ["low", "high"], "default_effort": "low"}]
+    try:
+        with TestClient(main.app) as c:
+            P = lambda **b: c.post("/office/pick", json={"agent": aid, **b}).json()
+            assert P(engine="cli", model="claude-opus-5")["ok"] and main.cli_pick[aid] == "claude-opus-5"
+            assert c.get("/office/models").json()["picks"]["cli"][aid] == "claude-opus-5", "外殼重新整理後要看得到剛選的"
+            assert P(engine="cli", model=main.MODEL_RESET)["ok"] and aid not in main.cli_pick, "還原要當場收回，不用等派工"
+            assert P(engine="cli", model="gpt-luna")["ok"] is False and aid not in main.cli_pick
+            assert P(engine="cli", effort="high")["ok"] and main.cli_effort_pick[aid] == "high"
+            assert P(engine="cli", effort="ultra")["ok"] is False and main.cli_effort_pick[aid] == "high", "Claude Code 沒有 ultra"
+            assert P(engine="cli", effort="")["ok"] and aid not in main.cli_effort_pick
+            assert P(engine="codex", model="gpt-luna")["ok"] and main.codex_model_sent[aid] == "gpt-luna"
+            for bad in ("gpt-nope", "claude-opus-5"):
+                assert P(engine="codex", model=bad)["ok"] is False and main.codex_model_sent[aid] == "gpt-luna", bad
+            assert P(engine="codex", effort="high")["ok"] and main.codex_effort_pick[aid] == "high"
+            assert P(engine="cogito", model="gpt-5.5", effort="medium")["ok"] and main.cogito_pick[aid] == "gpt-5.5" and main.cogito_effort_pick[aid] == "medium"
+            assert P(engine="cogito", model=main.MODEL_RESET, effort=main.MODEL_RESET)["ok"] and aid not in main.cogito_pick and aid not in main.cogito_effort_pick
+            assert c.post("/office/pick", json={"agent": "沒這個人", "engine": "cli", "model": "claude-opus-5"}).json()["ok"] is False
+            assert P(engine="nope", model="x")["ok"] is False
+            assert any(e["kind"] == "model.pick" for e in main.audit_recent(aid)), "改設定要留帳"
+    finally:
+        main.codex_model_list = old_list
+        for dct in (main.cli_pick, main.cli_effort_pick, main.codex_model_sent, main.codex_effort_pick, main.cogito_pick, main.cogito_effort_pick):
+            dct.pop(aid, None)
+    print("  ✓ 模型／思考力度選了就記下：三個引擎各記各的、還原當場收回、不合法的不收")
 
 
 def waits_and_usage() -> None:

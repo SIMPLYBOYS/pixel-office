@@ -6530,6 +6530,45 @@ def office_commands(agent: str = "", engine: str = ""):
     return {"ok": True, "engine": eng, "items": items, "notes": notes, "caps": engine_caps(eng)}
 
 
+@app.post("/office/pick")
+async def office_pick(d: dict):
+    """外殼選了模型／思考力度就當場記下（2026-12-04 回報：以前要派一件任務才生效——想改回原本的、或選「還原」，
+    都得先讓員工跑一件事）。記的是派工時讀的同一份（cli_pick／codex_model_sent／cogito_pick 與三份力度），
+    驗證照派工那套；cogito 那邊照舊隨下一件任務送過去。只帶 model 或只帶 effort 都行。"""
+    global _dirty
+    aid, eng = str(d.get("agent") or ""), str(d.get("engine") or "")
+    if aid not in agents:
+        return {"ok": False, "error": "查無此員工"}
+    if eng not in ENGINE_CAPS:
+        return {"ok": False, "error": "不認得的引擎"}
+    model = str(d.get("model") or "").strip() if "model" in d else None
+    effort = str(d.get("effort") or "").strip().lower() if "effort" in d else None
+    if model is not None:
+        store = {ENGINE_CLI: cli_pick, ENGINE_CODEX: codex_model_sent, ENGINE_COGITO: cogito_pick}[eng]
+        if model in ("", MODEL_RESET):
+            store.pop(aid, None)
+        elif eng == ENGINE_CLI and not is_claude_model(model):
+            return {"ok": False, "error": f"Claude Code 跑不了 {model[:40]}"}
+        elif eng == ENGINE_CODEX and (model.startswith("claude") or not (
+                (model in [m["id"] for m in known]) if (known := codex_model_list()) else CODEX_MODEL_RE.fullmatch(model))):
+            return {"ok": False, "error": f"Codex 的型號清單沒有「{model[:40]}」"}
+        else:
+            store[aid] = model
+        audit("model.pick", aid, engine=eng, model=model or MODEL_RESET, by="office-web")
+    if effort is not None:
+        store = {ENGINE_CLI: cli_effort_pick, ENGINE_CODEX: codex_effort_pick, ENGINE_COGITO: cogito_effort_pick}[eng]
+        if effort in ("", MODEL_RESET):
+            store.pop(aid, None)
+        elif not EFFORT_RE.match(effort) or (eng == ENGINE_CLI and effort not in CLI_EFFORTS):
+            return {"ok": False, "error": f"不認得的思考力度：{effort[:20]}"}
+        else:
+            store[aid] = effort
+        audit("effort.pick", aid, engine=eng, effort=effort or MODEL_RESET, by="office-web")
+    _dirty = True
+    notify("agent", aid)
+    return {"ok": True}
+
+
 @app.post("/office/dispatch")
 async def office_dispatch(d: dict):
     """Web 外殼派工/審批 → 轉發 cogito HTTP 入口（token 在橋端，瀏覽器拿不到）。"""
