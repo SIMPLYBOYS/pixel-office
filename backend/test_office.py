@@ -539,6 +539,7 @@ def run() -> None:
     employee_memory()
     waits_and_usage()
     pick_now()
+    office_transfer()
     isolation_at_import()
     stay_put()
     state_save_retry()
@@ -1911,6 +1912,114 @@ for o in out:
             main.cli_caps.clear()      # 假 CLI 的能力別留在真實 state 裡
             main.cli_model.pop("p05", None)
             main.save_state()
+
+
+def office_transfer() -> None:
+    """辦公室搬家（tools/office_transfer.py）：兩台使用者名稱與目錄結構都不同的電腦，A 匯出、B 匯入。
+    路徑換成 B 的（含 Claude Code 的資料夾編碼）、帳本原樣且鏈完整、憑證與 worktree 不帶、校驗碼擋竄改、
+    目的地已有不同內容要 --force 且先備份、預設不帶對話紀錄與工作區產出。"""
+    import hashlib, io, tarfile, tempfile
+    sys.path.insert(0, str(Path(main.__file__).parent / "tools"))
+    import office_transfer as T
+
+    def machine(base: Path, user: str, layout: str) -> dict:
+        home = base / "Users" / user
+        ws = home / layout / "cogito-agent" / "workspace"
+        return {"HOME": home, "PIXEL_OFFICE": home / layout / "pixel-office", "TEAM": home / layout / "pixel-office/backend/team",
+                "STATE": home / layout / "pixel-office/backend/office_state.json", "AUDIT": home / layout / "pixel-office/backend/audit",
+                "CHANNELS": ws / "channels", "WORKSPACE": ws, "CLAUDE_CONFIG": home / ".claude-office", "CODEX_HOME": home / ".codex-office"}
+
+    def put(p: Path, text: str) -> None:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+
+    def ledger(entries: list[dict]) -> str:
+        prev, out = "", []
+        for i, e in enumerate(entries, 1):
+            d = {"seq": i, **e, "prev": prev}
+            d["hash"] = hashlib.sha256((prev + json.dumps(d, ensure_ascii=False, sort_keys=True)).encode()).hexdigest()
+            prev = d["hash"]
+            out.append(json.dumps(d, ensure_ascii=False))
+        return "\n".join(out) + "\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        A, B = machine(Path(tmp) / "a", "alice", "Documents/OSS"), machine(Path(tmp) / "b", "bob", "work")
+        ch, cfg = A["CHANNELS"], A["CLAUDE_CONFIG"]
+        put(A["TEAM"] / "p10.yaml", "name: 小安\n")
+        put(A["TEAM"] / "prefs.json", json.dumps({"permits": {"p10": ["Bash(ls:*)"]}}))
+        put(A["TEAM"] / ".env", "ANTHROPIC_API_KEY=sk-secret\n")
+        put(A["STATE"], json.dumps({"history": {"p10": [{"workdir": str(ch / "office_p10")}]},
+                                    "memory_seen": {str(cfg / "memory/p10/a.md"): 1.0}, "codex_threads": {f"p10|{ch}/office_p10": "t1"}}))
+        audit_text = ledger([{"kind": "memory.write", "agent": "p10", "file": str(cfg / "memory/p10/a.md")}, {"kind": "task.done", "agent": "p10"}])
+        put(A["AUDIT"] / "ledger.jsonl", audit_text)
+        put(cfg / "memory/p10/MEMORY.md", "- [a](a.md)\n")
+        put(cfg / "memory/p10/a.md", f"日報在 {ch}/office_p10/jobs.md\n")
+        put(cfg / "settings.json", json.dumps({"hooks": {"x": str(A["PIXEL_OFFICE"] / "backend/tools/hook.py")}}))
+        put(cfg / ".claude.json", '{"oauthAccount": "alice"}')
+        tdir = cfg / "projects" / T.enc(str(ch / "office_p10"))
+        put(tdir / "s1.jsonl", json.dumps({"cwd": str(ch / "office_p10")}) + "\n")
+        put(ch / "office_p10/.claude/skills/s1/SKILL.md", "---\nname: s1\n---\n")
+        put(ch / "office_p10/jobs.md", "報告\n")
+        put(ch / "office_p10/repo/.git", "gitdir: x\n")
+        put(ch / "office_p10/repo/x.py", "print(1)\n")
+        put(A["WORKSPACE"] / ".claw/memory/m.md", "cogito 記憶\n")
+        put(A["WORKSPACE"] / ".claw/traces/t.json", "{}")
+        put(A["CODEX_HOME"] / "sessions/2026/11/rollout-t1.jsonl", "{}\n")
+        put(A["CODEX_HOME"] / "auth.json", '{"token": "secret"}')
+        # 預設：只帶核心
+        core = Path(tmp) / "core.tar.gz"
+        T.export(core, transcripts=False, workspace=False, roots=A)
+        names = {m["name"] for m in json.loads(tarfile.open(core).extractfile("manifest.json").read())["files"]}
+        assert "CHANNELS/office_p10/.claude/skills/s1/SKILL.md" in names and "WORKSPACE/.claw/memory/m.md" in names, names
+        assert not any("jobs.md" in n or "projects/" in n or "sessions/" in n for n in names), "對話紀錄與工作區產出預設不帶"
+        assert not any(n.endswith((".env", ".claude.json", "auth.json")) or "traces/" in n for n in names), "憑證、traces 不帶"
+        assert oct(core.stat().st_mode & 0o777) == "0o600", "匯出檔只給自己讀"
+        # 全帶：搬到 B
+        full = Path(tmp) / "full.tar.gz"
+        r = T.export(full, transcripts=True, workspace=True, roots=A)
+        names = {m["name"] for m in json.loads(tarfile.open(full).extractfile("manifest.json").read())["files"]}
+        assert not any("repo/" in n for n in names), "綁 repo 的 worktree 是那個 repo 的，不帶"
+        assert any(n.startswith("CODEX_HOME/sessions/") for n in names) and not any("auth.json" in n for n in names)
+        dry = T.import_bundle(full, dry_run=True, roots=B, check_bridge=False)
+        assert dry["dry_run"] and dry["files"] == r["files"] and dry["overwrite"] == 0 and not B["STATE"].exists(), dry
+        rep = T.import_bundle(full, roots=B, check_bridge=False)
+        assert rep["audit"].startswith("完整"), rep
+        bch, bcfg = B["CHANNELS"], B["CLAUDE_CONFIG"]
+        st = json.loads(B["STATE"].read_text(encoding="utf-8"))
+        assert st["history"]["p10"][0]["workdir"] == str(bch / "office_p10") and str(bcfg / "memory/p10/a.md") in st["memory_seen"], st
+        assert f"p10|{bch}/office_p10" in st["codex_threads"], st["codex_threads"]
+        assert (bcfg / "memory/p10/a.md").read_text(encoding="utf-8") == f"日報在 {bch}/office_p10/jobs.md\n"
+        assert str(B["PIXEL_OFFICE"] / "backend/tools/hook.py") in (bcfg / "settings.json").read_text(encoding="utf-8")
+        bt = bcfg / "projects" / T.enc(str(bch / "office_p10")) / "s1.jsonl"
+        assert bt.is_file() and str(bch / "office_p10") in bt.read_text(encoding="utf-8"), "對話紀錄的資料夾名稱要換成 B 的編碼"
+        assert (B["AUDIT"] / "ledger.jsonl").read_text(encoding="utf-8") == audit_text, "帳本一個字都不能動（hash 鏈）"
+        assert not (bcfg / ".claude.json").exists() and not (B["TEAM"] / ".env").exists() and not (bch / "office_p10/repo").exists()
+        assert "/Users/alice" not in B["STATE"].read_text(encoding="utf-8"), "A 的路徑不能留在 B 的狀態檔裡"
+        # 再匯一次（內容相同）不算衝突；B 改過的檔要 --force，而且先備份
+        assert T.import_bundle(full, dry_run=True, roots=B, check_bridge=False)["overwrite"] == 0
+        put(B["TEAM"] / "p10.yaml", "name: 小安（B 改過）\n")
+        try:
+            T.import_bundle(full, roots=B, check_bridge=False)
+            raise AssertionError("目的地有不同內容卻沒要求 --force")
+        except SystemExit as e:
+            assert "--force" in str(e), e
+        rep = T.import_bundle(full, roots=B, check_bridge=False, force=True)
+        assert Path(rep["backup"]).is_file() and (B["TEAM"] / "p10.yaml").read_text(encoding="utf-8") == "name: 小安\n", rep
+        # 被改過的匯出檔：整包不寫
+        bad = Path(tmp) / "bad.tar.gz"
+        with tarfile.open(full) as src, tarfile.open(bad, "w:gz") as dst:
+            for m in src.getmembers():
+                data = src.extractfile(m).read()
+                if m.name.endswith("prefs.json"):
+                    data = data.replace(b"ls", b"rm")
+                    m.size = len(data)
+                dst.addfile(m, io.BytesIO(data))
+        C = machine(Path(tmp) / "c", "carol", "x")
+        try:
+            T.import_bundle(bad, roots=C, check_bridge=False)
+            raise AssertionError("被改過的匯出檔照樣寫進去了")
+        except SystemExit as e:
+            assert "校驗碼不符" in str(e) and not C["TEAM"].exists(), e
+    print("  ✓ 辦公室搬家：換機器路徑（含資料夾編碼）、帳本原樣且鏈完整、憑證與 worktree 不帶、竄改擋下、覆蓋要 --force 且先備份")
 
 
 def pick_now() -> None:
