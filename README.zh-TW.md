@@ -81,7 +81,8 @@ cd backend
 第 9 個人要在 Unity 新增角色與座位，網頁上加不了。
 看板（多人協作模式）說明見 [`docs/kanban.md`](docs/kanban.md)。
 
-設了 `COGITO_CHANNELS=<cogito>/workspace/channels` 時，橋啟動會把 `pXX.md` 同步成各頻道的
+設了 `OFFICE_WORKSPACES` 時（每位員工在它底下的 `office_<代號>/` 工作，不在任何 git repo 裡；cogito 的
+`COGITO_OFFICE_CHANNELS` 要指同一處），橋啟動會把 `pXX.md` 同步成各員工工作目錄的
 `AGENTS.md` **與** `CLAUDE.md`，內容同源：cogito 的 PromptComposer 讀前者、Claude Code（CLI 引擎）讀後者，
 人設才真的影響行為。CLI **不讀 AGENTS.md**（2026-09-07 實測），所以兩個檔名缺一不可。
 ⚠️ 覆寫保護：只有「檔案不存在」或「開頭是 `<!-- office-persona:` 標記」才會寫——手寫的
@@ -118,8 +119,8 @@ Esc 或點空白處關閉）。資料來自橋的 `GET /office/report/{id}`；�
    辦公室（WebGL）、右側工作串（時間軸即時滾動＋報告全文）
 3. 沒建置 WebGL 也能用：中間顯示提示，名冊和工作串照常運作（資料同源 `/agents`、`/office/report`）
 
-產出檔案在哪：每個頻道有獨立工作目錄（cogito 的 `workspace/channels/<平台>_<頻道>`），
-從網頁派給阿哲＝`office_p17`。任務卡上會標「📁 channels/office_p17」（滑過看完整路徑）。
+產出檔案在哪：每位員工有獨立工作目錄（`OFFICE_WORKSPACES/office_<代號>`），
+從網頁派給阿哲＝`office_p17`。任務卡上會標「📁 workspaces/office_p17」（滑過看完整路徑）。
 
 **從網頁派工**：點左側員工 → 下方輸入框描述任務 → Ctrl+Enter 交辦。前提是 cogito bot
 開了 HTTP 入口（cogito `.env`：`COGITO_HTTP_ADDR` + `COGITO_HTTP_TOKEN`、`office-web` 列入

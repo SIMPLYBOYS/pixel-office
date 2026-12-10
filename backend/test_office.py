@@ -38,6 +38,7 @@ main.COGITO_HTTP = ""
 _iso = Path(_tempfile.mkdtemp(prefix="office-profiles-test-"))
 main.CHANNELS_DIR = _iso / "workspace" / "channels"
 main.CHANNELS_DIR.mkdir(parents=True)
+main.COGITO_WS = _iso / "workspace"   # cogito 的共享根（具名 agent、AGENTS.md、.sessions）：.env 設了真的也不能寫過去
 os.environ.pop("COGITO_AGENTS_DIR", None)
 os.environ["CLAUDE_CONFIG_DIR"] = str(_iso / "claude-office")
 main.CLI_SESSION_DIR = _iso / "claude-office" / "projects"
@@ -540,6 +541,7 @@ def run() -> None:
     waits_and_usage()
     pick_now()
     office_transfer()
+    office_relocate()
     isolation_at_import()
     stay_put()
     state_save_retry()
@@ -2020,6 +2022,99 @@ def office_transfer() -> None:
         except SystemExit as e:
             assert "校驗碼不符" in str(e) and not C["TEAM"].exists(), e
     print("  ✓ 辦公室搬家：換機器路徑（含資料夾編碼）、帳本原樣且鏈完整、憑證與 worktree 不帶、竄改擋下、覆蓋要 --force 且先備份")
+
+
+def office_relocate() -> None:
+    """員工工作目錄搬出 cogito workspace（2026-12-10）：同一台電腦整個目錄 rename，無損（.bak、二進位、worktree 都在）；
+    指向舊位置的字串全換（狀態檔、MCP env、對話紀錄與資料夾編碼、cogito session、工作目錄裡的文字檔），
+    帳本不動、cogito 共享根的東西不動；worktree 接回主 repo；兩份 .env 改好；搬回去一字不差。"""
+    import subprocess, tarfile, tempfile
+    sys.path.insert(0, str(Path(main.__file__).parent / "tools"))
+    import office_transfer as T
+
+    def put(p: Path, text: str) -> Path:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+        return p
+
+    def git(*a, cwd: Path) -> str:
+        return subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True).stdout
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp).resolve()
+        ws = base / "oss/cogito-agent/workspace"
+        old, new = ws / "channels", base / "PixelOffice/workspaces"
+        cfg = base / ".claude-office"
+        R = {"HOME": base, "PIXEL_OFFICE": base / "oss/pixel-office", "TEAM": base / "oss/pixel-office/backend/team",
+             "STATE": base / "oss/pixel-office/backend/office_state.json", "AUDIT": base / "oss/pixel-office/backend/audit",
+             "CHANNELS": old, "WORKSPACE": ws, "CLAUDE_CONFIG": cfg, "CODEX_HOME": base / ".codex-office"}
+        wd = old / "office_p10"
+        files = {
+            "state": put(R["STATE"], json.dumps({"history": {"p10": [{"workdir": str(wd)}]}, "codex_threads": {f"p10|{wd}": "t1"}})),
+            "claude_json": put(cfg / ".claude.json", json.dumps({"mcpServers": {"office_git": {"env": {"OFFICE_WORKSPACE_ROOT": str(old)}}}})),
+            "transcript": put(cfg / "projects" / T.enc(str(wd)) / "s1.jsonl", json.dumps({"cwd": str(wd)}) + "\n"),
+            "cogito_session": put(ws / ".sessions/office_p10-1.json", json.dumps({"WorkDir": str(wd)})),
+            "note": put(wd / "notes.md", f"報表在 {wd}/jobs.md\n"),
+            "team": put(R["TEAM"] / "p10.yaml", "name: 小安\n"),
+        }
+        shared = put(cfg / "projects" / T.enc(str(ws)) / "memory/MEMORY.md", f"workspace 在 {ws}\n")   # cogito 共享根：不動
+        agents = put(ws / ".claw/agents/小安.md", "人設\n")
+        ledger = put(R["AUDIT"] / "ledger.jsonl", json.dumps({"seq": 1, "file": str(wd / "notes.md")}) + "\n")
+        keep = put(wd / "old.bak", "export 不帶、搬家要帶\n")
+        (wd / "chart.png").write_bytes(b"\x89PNG\x00\xff" + str(wd).encode())
+        before = {k: p.read_text(encoding="utf-8") for k, p in files.items()}
+        # 綁 repo 的 worktree：主 repo 在工作目錄外
+        repo = base / "oss/demo"
+        repo.mkdir(parents=True)
+        git("init", "-q", "-b", "main", cwd=repo)
+        put(repo / "a.txt", "a\n")
+        git("add", "a.txt", cwd=repo)
+        git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init", cwd=repo)
+        git("worktree", "add", "-q", "-b", "office/p10", str(wd / "demo"), cwd=repo)
+        benv = put(base / "oss/pixel-office/backend/.env", f"TELEGRAM_TOKEN=keep-me\nCOGITO_CHANNELS={old}\n")
+        cenv = put(base / "oss/cogito-agent/.env", "COGITO_HTTP_ADDR=127.0.0.1:8787\n")
+        envs = (benv, cenv)
+
+        dry = T.relocate(new, dry_run=True, roots=R, check_running=False, env_paths=envs)
+        assert dry["dry_run"] and dry["rewrite_files"] == len(files) - 1 and dry["rename_dirs"] == 1 and dry["worktrees"] == 1, dry
+        assert wd.is_dir() and not new.exists() and benv.read_text(encoding="utf-8").endswith(f"={old}\n"), "dry-run 不能動任何東西"
+        for bad, why in ((old / "office_p10/sub", "裡面"), (put(base / "full/x", "x").parent, "已經有東西"),
+                         (base / ".pixel-office/ws", "token 旁邊（員工沙箱擋讀）")):
+            try:
+                T.relocate(bad, roots=R, check_running=False, env_paths=envs)
+                raise AssertionError(f"搬進{why}的目錄沒被擋")
+            except SystemExit:
+                pass
+
+        rep = T.relocate(new, roots=R, check_running=False, env_paths=envs)
+        nwd = new / "office_p10"
+        assert not old.exists() and not keep.exists()
+        assert (nwd / "old.bak").read_text(encoding="utf-8") == "export 不帶、搬家要帶\n" and (nwd / "chart.png").read_bytes().startswith(b"\x89PNG"), "rename 無損：.bak、二進位都在"
+        assert (nwd / "chart.png").read_bytes().endswith(str(wd).encode()), "二進位檔不改寫"
+        assert json.loads(R["STATE"].read_text(encoding="utf-8"))["history"]["p10"][0]["workdir"] == str(nwd)
+        assert str(new) in (cfg / ".claude.json").read_text(encoding="utf-8"), "MCP 的工作區根要跟著換"
+        nt = cfg / "projects" / T.enc(str(nwd)) / "s1.jsonl"
+        assert nt.is_file() and str(nwd) in nt.read_text(encoding="utf-8") and not files["transcript"].exists(), "對話紀錄資料夾改名＝接續對話接得上"
+        assert str(nwd) in (ws / ".sessions/office_p10-1.json").read_text(encoding="utf-8")
+        assert (nwd / "notes.md").read_text(encoding="utf-8") == f"報表在 {nwd}/jobs.md\n"
+        assert shared.read_text(encoding="utf-8") == f"workspace 在 {ws}\n" and agents.is_file(), "cogito 共享根的東西不動"
+        assert str(wd) in ledger.read_text(encoding="utf-8"), "帳本一個字都不動"
+        assert not rep["worktree_errors"] and str(nwd / "demo") in git("worktree", "list", cwd=repo), rep
+        assert git("status", "--short", cwd=nwd / "demo") == "", "worktree 搬完照常可用"
+        b = benv.read_text(encoding="utf-8")
+        assert "TELEGRAM_TOKEN=keep-me\n" in b and f"OFFICE_WORKSPACES={new}\n" in b and f"COGITO_WORKSPACE={ws}\n" in b, b
+        assert f"# COGITO_CHANNELS={old}" in b and f"\nCOGITO_CHANNELS=" not in b, "舊鍵註解掉，不然 office_mcp_setup.sh 會讀到舊路徑"
+        assert cenv.read_text(encoding="utf-8").endswith(f"COGITO_OFFICE_CHANNELS={new}\n")
+        with tarfile.open(rep["backup"]) as tar:
+            assert len(tar.getnames()) == len(files) - 1 + 2, tar.getnames()
+        assert oct(Path(rep["backup"]).stat().st_mode & 0o777) == "0o600"
+
+        # 搬回去：一字不差
+        R2 = {**R, "CHANNELS": new}
+        T.relocate(old, roots=R2, check_running=False, env_paths=(benv, cenv))
+        for k, p in files.items():
+            assert p.read_text(encoding="utf-8") == before[k], f"{k} 搬回去不一樣"
+        assert str(wd / "demo") in git("worktree", "list", cwd=repo)
+    print("  ✓ 員工工作目錄搬家：rename 無損、路徑與對話資料夾編碼全換、帳本與 cogito 共享根不動、worktree 接回、.env 改好、搬回一字不差")
 
 
 def pick_now() -> None:
@@ -4037,6 +4132,7 @@ def office_guide() -> None:
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         old_ch, main.CHANNELS_DIR = main.CHANNELS_DIR, Path(tmp) / "workspace" / "channels"
+        old_ws, main.COGITO_WS = main.COGITO_WS, Path(tmp) / "workspace"
         old_cfg = os.environ.get("CLAUDE_CONFIG_DIR")
         os.environ["CLAUDE_CONFIG_DIR"] = str(Path(tmp) / "claude-office")
         old_codex = (main.CODEX_CMD, main.CODEX_HOME_DEFAULT)
@@ -4065,7 +4161,7 @@ def office_guide() -> None:
         finally:
             main.CODEX_CMD, main.CODEX_HOME_DEFAULT = old_codex
             os.environ.pop("OFFICE_CODEX_HOME", None)
-            main.CHANNELS_DIR = old_ch
+            main.CHANNELS_DIR, main.COGITO_WS = old_ch, old_ws
             if old_cfg is not None:
                 os.environ["CLAUDE_CONFIG_DIR"] = old_cfg
             else:
@@ -4736,6 +4832,7 @@ def costs_panel() -> None:
         old_dir, main.AUDIT_DIR = main.AUDIT_DIR, Path(tmp) / "audit"
         main._audit_last.update({"seq": 0, "hash": "", "path": None})
         old_ch, main.CHANNELS_DIR = main.CHANNELS_DIR, Path(tmp) / "ws" / "channels"
+        old_ws, main.COGITO_WS = main.COGITO_WS, Path(tmp) / "ws"
         try:
             assert main.cogito_cost_cap() is None, "config 不在就 None，不猜預設"
             (Path(tmp) / "ws" / ".claw").mkdir(parents=True); (Path(tmp) / "ws" / ".claw" / "config.json").write_text('{"max_cost_usd": 3.0}')
@@ -4770,7 +4867,7 @@ def costs_panel() -> None:
                 main.AUDIT_DIR = Path(tmp) / "audit"
                 assert c.get("/office/costs?days=7").json()["total"]["tasks"] == 4
         finally:
-            main.AUDIT_DIR = old_dir; main._audit_last.update({"seq": 0, "hash": "", "path": None}); main.CHANNELS_DIR = old_ch
+            main.AUDIT_DIR = old_dir; main._audit_last.update({"seq": 0, "hash": "", "path": None}); main.CHANNELS_DIR, main.COGITO_WS = old_ch, old_ws
     print("  ✓ 花費面板：CLI 用量與換算分欄、帳上帶引擎、彙總含封存本且只看 N 天")
 
 
@@ -6045,7 +6142,7 @@ def kanban() -> None:
 
     # 2. 具名 agent 落地：檔名用【名字】，主持人就是照名字點名的。
     with tempfile.TemporaryDirectory() as tmp:
-        main.CHANNELS_DIR = Path(tmp) / "channels"
+        main.CHANNELS_DIR, main.COGITO_WS = Path(tmp) / "channels", Path(tmp)
         # ⚠ 一定要指定 COGITO_AGENTS_DIR：預設會從 CHANNELS_DIR 的【上一層】推導，而暫存目錄
         # 的上一層是系統 temp 根——跨測試共用，第二次跑就變成「已是最新」而回 0（當場踩到）。
         os.environ["COGITO_AGENTS_DIR"] = str(Path(tmp) / ".claw" / "agents")
@@ -6082,8 +6179,9 @@ def kanban() -> None:
         one.write_text(mine, encoding="utf-8")
         main.sync_agents()
         assert one.read_text(encoding="utf-8") == mine, "手寫的具名 agent 被覆蓋了"
-    main.CHANNELS_DIR = None
+    main.CHANNELS_DIR, main.COGITO_WS = None, None
     assert main.sync_agents() == 0                # 沒設定就整個不啟用
+    main.COGITO_WS = _iso / "workspace"
 
 
 

@@ -12,7 +12,7 @@ python tools/office_transfer.py export --with-transcripts  # 加 Claude Code／C
 python tools/office_transfer.py export --with-workspace    # 加員工工作區的全部產出（日報、帳本）
 ```
 
-在新電腦：先 clone 兩個 repo、照 README 設好 `backend/.env`（`COGITO_CHANNELS`、`CLAUDE_CONFIG_DIR` 指到這台的位置），**停著橋**，然後：
+在新電腦：先 clone 兩個 repo、照 README 設好 `backend/.env`（`OFFICE_WORKSPACES`、`COGITO_WORKSPACE`、`CLAUDE_CONFIG_DIR` 指到這台的位置），**停著橋**，然後：
 
 ```bash
 python tools/office_transfer.py import 檔名.tar.gz --dry-run   # 先看：會寫幾個檔、會不會蓋到東西
@@ -59,7 +59,7 @@ python tools/office_transfer.py import ~/po-export.tar.gz --dry-run   # 應該�
 ```bash
 N=~/po-newmac
 export OFFICE_TEAM_DIR=$N/team OFFICE_STATE=$N/state.json OFFICE_AUDIT_DIR=$N/audit
-export COGITO_CHANNELS=$N/ws/channels CLAUDE_CONFIG_DIR=$N/claude-office OFFICE_CODEX_HOME=$N/codex
+export OFFICE_WORKSPACES=$N/workspaces COGITO_WORKSPACE=$N/ws CLAUDE_CONFIG_DIR=$N/claude-office OFFICE_CODEX_HOME=$N/codex
 python tools/office_transfer.py import ~/po-export.tar.gz            # 應印出「audit：完整，N 筆」
 OFFICE_MODE=projection .venv/bin/uvicorn main:app --port 8124        # 同一個終端機
 ```
@@ -85,6 +85,27 @@ OFFICE_MODE=projection .venv/bin/uvicorn main:app --port 8124        # 同一個
 - 他會引用自己以前的記憶。
 - 他用得到已核准的常駐許可，不會再為同一個指令問你。
 - 他手上的憑證都是在新電腦重新登入的。
+
+## 同一台電腦上搬員工工作目錄（relocate）
+
+舊版的員工住在 cogito 的 `workspace/channels/` 底下：重新 clone 或清掉 cogito 的 workspace，員工的產出、技能、看板會一起消失；員工也會自動吃到 cogito repo 的 `.mcp.json` 和 `.claude/skills`。搬到辦公室自己的位置：
+
+```bash
+# 停掉 8123 的橋和 cogito，然後在 backend/ 底下
+python tools/office_transfer.py relocate ~/PixelOffice/workspaces --dry-run   # 先看會改幾個檔、幾個 worktree
+python tools/office_transfer.py relocate ~/PixelOffice/workspaces
+```
+
+它做的事：
+
+- 整個目錄 rename（同一顆磁碟上是瞬間、無損的）：`.bak`、二進位檔、`node_modules` 都在。export／import 刻意不帶這些，所以同機搬家不走那條路。
+- 指向舊位置的路徑全換成新位置：狀態檔、團隊設定、員工記憶、員工 profile 的 settings 與 MCP 環境變數、Claude Code 對話紀錄（連資料夾名稱的編碼一起換，接續對話才接得上）、Codex 對話、cogito 的 session 與 `.claw`、工作目錄裡的文字檔。
+- 綁 repo 的 worktree 用 `git worktree repair` 接回主 repo。
+- 改兩份 `.env`：辦公室的設定 `OFFICE_WORKSPACES`、`COGITO_WORKSPACE`，並註解掉舊的 `COGITO_CHANNELS`；cogito 的設定 `COGITO_OFFICE_CHANNELS`。
+- 先把會被改寫的檔和兩份 `.env` 打包成 `pre-relocate-backup-*.tar.gz`，放在狀態檔旁邊。
+- **不動**：稽核帳本（hash 鏈）、cogito 共享根的東西（具名 agent、共用記憶、技能）。
+
+想搬回去，就再跑一次 `relocate`，指向原本的位置。新位置不能在 `~/.pixel-office` 底下：那裡有橋的 token，員工的沙箱讀不到。
 
 ## 上雲
 

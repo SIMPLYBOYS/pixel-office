@@ -59,7 +59,11 @@ PY
 # 員工只拿到 publish／collect 兩顆工具，檔案只能是工作區裡的。沒裝 notebooklm 就略過這段。
 # 前提：`pipx install notebooklm-py` 之後老闆自己跑過一次 `notebooklm login`。第一次呼叫會進審批，收件匣「以後都准」即可。
 NLM="$(command -v notebooklm || true)"
-CHANNELS="${COGITO_CHANNELS:-$(grep -E '^COGITO_CHANNELS=' "$(cd "$(dirname "$0")/.." && pwd)/.env" 2>/dev/null | cut -d= -f2-)}"
+# 員工工作目錄根：OFFICE_WORKSPACES（2026-12-10 起），舊設定是 COGITO_CHANNELS——跟橋同一套優先序
+ENVF="$(cd "$(dirname "$0")/.." && pwd)/.env"
+envget() { grep -E "^$1=" "$ENVF" 2>/dev/null | tail -1 | cut -d= -f2-; }
+CHANNELS="${OFFICE_WORKSPACES:-$(envget OFFICE_WORKSPACES)}"
+CHANNELS="${CHANNELS:-${COGITO_CHANNELS:-$(envget COGITO_CHANNELS)}}"
 if [ -n "$NLM" ] && [ -n "$CHANNELS" ]; then
   python3 - "$OFFICE/.claude.json" "$NLM" "$CHANNELS" "$(cd "$(dirname "$0")" && pwd)/office_notebooklm_mcp.py" <<'PY'
 import json, os, sys
@@ -72,7 +76,7 @@ json.dump(d, open(p, "w"), ensure_ascii=False, indent=2)
 print("mcpServers.notebooklm 寫進", p, "工作區根", channels)
 PY
 else
-  echo "（沒裝 notebooklm 或沒設 COGITO_CHANNELS，略過 NotebookLM MCP）"
+  echo "（沒裝 notebooklm 或沒設 OFFICE_WORKSPACES，略過 NotebookLM MCP）"
 fi
 
 # 瀏覽器（issue #1，2026-10-07）：辦公室自己的 browser MCP（tools/office_browser_mcp.py）＝@playwright/mcp 隔離、開視窗（無頭過不了 Cloudflare），
@@ -94,7 +98,7 @@ PY
 
 # 開 PR（2026-10-30，看板的最後一步）：辦公室的 office_git MCP（tools/office_git_mcp.py）。員工沙箱沒網路、讀不到 gh 登入，
 # 這支跑在沙箱外、以老闆的 git／gh 身分執行，只做「把 office/… worktree 分支推上去開 PR」一件事，邊界在工具裡驗。
-# 【刻意不加進 allow】：每次呼叫都跳審批卡，老闆准了才開。沒設 COGITO_CHANNELS 就略過。
+# 【刻意不加進 allow】：每次呼叫都跳審批卡，老闆准了才開。沒設 OFFICE_WORKSPACES 就略過。
 if [ -n "$CHANNELS" ]; then
   python3 - "$OFFICE/.claude.json" "$CHANNELS" "$(cd "$(dirname "$0")" && pwd)/office_git_mcp.py" <<'PY'
 import json, os, sys

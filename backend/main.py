@@ -906,7 +906,7 @@ memo_pending: dict[str, int] = {}   # aid -> 待審條數（收工與 sweep 時�
 
 
 def parse_proposed(aid: str) -> list[dict]:
-    """這位員工的待審提案，逐條帶編號。讀不到一律回空——沒設 COGITO_CHANNELS 就整條靜默關閉。
+    """這位員工的待審提案，逐條帶編號。讀不到一律回空——沒設 OFFICE_WORKSPACES 就整條靜默關閉。
 
     文法跟 cogito 的 parseProposedMemory 對齊：剝掉 HTML 註解後，`## ` 是任務標題、
     每個有內容的 `- ` 是一條（編號從 1 連號、跨標題不重來）、縮排行是附帶欄位。
@@ -2970,7 +2970,7 @@ def card_dir(aid: str, cid) -> Path | None:
 
 def agent_dir(aid: str) -> Path | None:
     """這位員工的工作區根目錄：優先用最近一張帶 workdir 的卡（那是 cogito 自己報的路徑），
-    沒有卡就退回 COGITO_CHANNELS/office_<aid>（還沒接過任務的新人也看得到自己的資料夾）。"""
+    沒有卡就退回 OFFICE_WORKSPACES/office_<aid>（還沒接過任務的新人也看得到自己的資料夾）。"""
     for card in reversed(history.get(aid, [])):
         wd = card.get("workdir", "")
         if workdir_ok(wd):
@@ -3540,7 +3540,7 @@ def bind_repo(aid: str, repo: dict) -> tuple[str, str, str] | str:
     """
     dst = worktree_path(aid, repo["name"])
     if dst is None:
-        return "未設 COGITO_CHANNELS，找不到員工的頻道工作區"
+        return "未設 OFFICE_WORKSPACES，找不到員工的頻道工作區"
     base = repo_base(repo["path"])
     note, old = "", ""
     if dst.exists():
@@ -3947,7 +3947,7 @@ async def run_cli_task(aid: str, text: str, cwd: Path | None = None, model: str 
     if base is None:
         await office_event({"v": 1, "agent": aid, "kind": "start", "label": text[:80]})
         await office_event({"v": 1, "agent": aid, "kind": "done", "label": "error",
-                            "detail": "未設 COGITO_CHANNELS，沒有工作區可跑"})
+                            "detail": "未設 OFFICE_WORKSPACES，沒有工作區可跑"})
         return
     base.mkdir(parents=True, exist_ok=True)
     # 老闆派的活接回上一次的對話（「繼續」才有東西可繼續）；班表的例行事每次開新的——
@@ -4589,7 +4589,7 @@ async def run_codex_task(aid: str, text: str, cwd: Path | None = None, model: st
     base = cwd or agent_dir(aid) or (CHANNELS_DIR / f"office_{aid}" if CHANNELS_DIR else None)
     if base is None:
         await office_event({"v": 1, "agent": aid, "kind": "start", "label": text[:80], "engine": ENGINE_CODEX})
-        await office_event({"v": 1, "agent": aid, "kind": "done", "label": "error", "detail": "未設 COGITO_CHANNELS，沒有工作區可跑"})
+        await office_event({"v": 1, "agent": aid, "kind": "done", "label": "error", "detail": "未設 OFFICE_WORKSPACES，沒有工作區可跑"})
         return
     base.mkdir(parents=True, exist_ok=True)
     key = f"{aid}|{base.resolve()}"
@@ -5463,10 +5463,10 @@ def office_audit_archive():
 # 只有 token 數與 Claude Code 自報的「換算成 API 約多少」——兩者分欄，不相加、不冒充實花。
 def cogito_cost_cap() -> float | None:
     """cogito 單次任務的成本熔斷（workspace/.claw/config.json 的 max_cost_usd）。讀不到就 None，不猜它的預設值。"""
-    if CHANNELS_DIR is None:
+    if COGITO_WS is None:
         return None
     try:
-        v = json.loads((CHANNELS_DIR.parent / ".claw" / "config.json").read_text(encoding="utf-8")).get("max_cost_usd")
+        v = json.loads((COGITO_WS / ".claw" / "config.json").read_text(encoding="utf-8")).get("max_cost_usd")
     except (OSError, ValueError, AttributeError):
         return None
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
@@ -5775,11 +5775,11 @@ TRACE_TEXT_MAX = 2000
 
 
 def cogito_sessions_dir() -> Path | None:
-    """cogito 的 session 目錄：明設就用，否則由 COGITO_CHANNELS 往上一層推（.sessions 與 channels 是兄弟）。
-    CHANNELS_DIR 定義在後面，所以這裡是函式不是常數。"""
+    """cogito 的 session 目錄：明設就用，否則在 cogito 的共享根（COGITO_WS）底下。
+    COGITO_WS 定義在後面，所以這裡是函式不是常數。"""
     if COGITO_SESSIONS_DIR is not None:
         return COGITO_SESSIONS_DIR
-    return CHANNELS_DIR.parent / ".sessions" if CHANNELS_DIR else None
+    return COGITO_WS / ".sessions" if COGITO_WS else None
 
 
 def _iso_epoch(ts: str) -> float:
@@ -6381,7 +6381,7 @@ async def office_skill_action(d: dict):
         return {"ok": False, "error": "技能名稱不合法"}
     proposed, active = skill_dirs(aid)
     if active is None:
-        return {"ok": False, "error": "沒有員工工作區（未設 COGITO_CHANNELS）"}
+        return {"ok": False, "error": "沒有員工工作區（未設 OFFICE_WORKSPACES）"}
     src, dst = proposed / name, active / name
     if act == "adopt":
         f = src / "SKILL.md"
@@ -7479,8 +7479,20 @@ STATE_FILE = Path(os.environ.get("OFFICE_STATE") or Path(__file__).parent / "off
 # 在 worktree 裡跑也吃得到）、【不讀 AGENTS.md】——2026-09-07 探針實測：同目錄放兩份，CLI 逐字列出
 # CLAUDE.md、對 AGENTS.md 回「無」；老徐工作區直接問「你是誰」答「沒有這類資訊」。先前只寫 AGENTS.md，
 # 於是走 CLI 的員工歷來都是無人設狀態，只是沒人問過他們。這一步讓角色設定【真的影響 agent 行為】，
-# 而不只是名冊上的一張名片。沒設 COGITO_CHANNELS 就整個不啟用——這是往別的 repo 的工作區寫檔，預設關閉。
-CHANNELS_DIR = Path(os.environ["COGITO_CHANNELS"]).expanduser() if os.environ.get("COGITO_CHANNELS") else None
+# 而不只是名冊上的一張名片。沒設工作目錄根就整個不啟用，預設關閉。
+#
+# 兩個根分開（2026-12-10）：員工的工作目錄屬於辦公室（OFFICE_WORKSPACES，cogito 那邊設同一處的
+# COGITO_OFFICE_CHANNELS）；cogito 自己的共享根（.claw/agents、config.json、.sessions、AGENTS.md）
+# 留在 cogito（COGITO_WORKSPACE）。舊設定只有 COGITO_CHANNELS（員工住在 cogito/workspace/channels）：
+# 兩個都由它推，行為不變。
+def _env_dir(key: str) -> Path | None:
+    v = os.environ.get(key, "").strip()
+    return Path(v).expanduser() if v else None
+
+
+_COGITO_CHANNELS = _env_dir("COGITO_CHANNELS")
+CHANNELS_DIR = _env_dir("OFFICE_WORKSPACES") or _COGITO_CHANNELS
+COGITO_WS = _env_dir("COGITO_WORKSPACE") or (_COGITO_CHANNELS.parent if _COGITO_CHANNELS else None)
 SOUL_MARK = "<!-- office-persona:"   # 我們產生的檔案的第一行；手寫的沒有它
 SOUL_FILES = ("AGENTS.md", "CLAUDE.md")   # 前者 cogito 讀、後者 Claude Code 讀；內容同源
 
@@ -7494,11 +7506,11 @@ def agents_dir() -> Path | None:
     被守則要求用人名，卻怎麼點都點不到，只能退回真正存在的 implementer/planner。
     它不是不聽話，是我把檔案放在它看不到的地方。
 
-    COGITO_AGENTS_DIR 可覆蓋；預設由 COGITO_CHANNELS 往上一層推（channels 就在 workspace 底下）。
+    COGITO_AGENTS_DIR 可覆蓋；預設在 cogito 的共享根（COGITO_WS）底下。
     """
     if env := os.environ.get("COGITO_AGENTS_DIR"):
         return Path(env).expanduser()
-    return CHANNELS_DIR.parent / ".claw" / "agents" if CHANNELS_DIR else None
+    return COGITO_WS / ".claw" / "agents" if COGITO_WS else None
 
 
 def persona_text(aid: str, body: str) -> str:
@@ -7617,8 +7629,8 @@ def guide_targets() -> list[Path]:
     （CLAUDE_CONFIG_DIR，員工 CLI 用的那個）；Codex 讀員工 CODEX_HOME 的全域 AGENTS.md。沒設的座位就不寫——寫到沒人讀的地方不算同步。
     Codex 那個座位只在 home 合規時寫：指到你本人的 ~/.codex 時，不能把辦公室守則塞進你自己的 Codex。"""
     out: list[Path] = []
-    if CHANNELS_DIR is not None:
-        out.append(CHANNELS_DIR.parent / "AGENTS.md")
+    if COGITO_WS is not None:
+        out.append(COGITO_WS / "AGENTS.md")
     if cfg := os.environ.get("CLAUDE_CONFIG_DIR"):
         out.append(Path(cfg).expanduser() / "CLAUDE.md")
     if not codex_setup_problem():

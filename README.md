@@ -94,8 +94,9 @@ The result lives in `backend/team/` (not in git): one `pXX.yaml` (name / role / 
 [`docs/team-setup.md`](docs/team-setup.md). A 9th person needs a new character and seat in Unity; the web can't add one.
 Kanban (multi-person collaboration mode): [`docs/kanban.md`](docs/kanban.md) (Traditional Chinese).
 
-When `COGITO_CHANNELS=<cogito>/workspace/channels` is set, the bridge syncs each `pXX.md` on startup into
-that channel's `AGENTS.md` **and** `CLAUDE.md`, with identical content: cogito's PromptComposer reads the
+When `OFFICE_WORKSPACES` is set (each employee works in `office_<id>/` under it, outside any git repo;
+cogito's `COGITO_OFFICE_CHANNELS` must point to the same place), the bridge syncs each `pXX.md` on startup into
+that employee's `AGENTS.md` **and** `CLAUDE.md`, with identical content: cogito's PromptComposer reads the
 former and Claude Code (the CLI engine) reads the latter, which is how the persona actually shapes behavior.
 The CLI **does not read AGENTS.md** (tested 2026-09-07), so both filenames are required.
 ⚠️ Overwrite protection: a file is only written if it doesn't exist or starts with the
@@ -141,9 +142,9 @@ for artifacts, open claw-dashboard.
 3. Works without a WebGL build too: the middle shows a hint, and the roster and work threads keep working
    (same data from `/agents` and `/office/report`)
 
-Where output files go: each channel has its own working directory (cogito's
-`workspace/channels/<platform>_<channel>`); dispatching to 阿哲 from the web means `office_p17`. Task cards
-show 「📁 channels/office_p17」 (hover for the full path).
+Where output files go: each employee has its own working directory (`OFFICE_WORKSPACES/office_<id>`);
+dispatching to 阿哲 from the web means `office_p17`. Task cards
+show 「📁 workspaces/office_p17」 (hover for the full path).
 
 **Dispatching from the web**: click an employee on the left → describe the task in the box below →
 Ctrl+Enter to hand it over. This requires cogito's bot to have its HTTP entry point on (cogito `.env`:
