@@ -45,6 +45,47 @@ python tools/office_transfer.py import 檔名.tar.gz
 - **橋要停著**：橋每兩秒存一次狀態，會把匯入的蓋掉；偵測到 8123 在跑就不匯入。
 - 匯出檔權限 600；`pixel-office-export-*.tar.gz` 與 `pre-import-backup-*.tar.gz` 在 `.gitignore` 裡——裡面有人設、帳本、記憶，絕不進公開 repo。
 
+## 驗收
+
+**第一層：同一台，只看不寫**
+
+```bash
+python tools/office_transfer.py export --out ~/po-export.tar.gz
+python tools/office_transfer.py import ~/po-export.tar.gz --dry-run   # 應該是 "overwrite": 0
+```
+
+**第二層：同一台模擬新電腦**：先停 8123 的橋，用環境變數把所有位置指到一個空目錄：
+
+```bash
+N=~/po-newmac
+export OFFICE_TEAM_DIR=$N/team OFFICE_STATE=$N/state.json OFFICE_AUDIT_DIR=$N/audit
+export COGITO_CHANNELS=$N/ws/channels CLAUDE_CONFIG_DIR=$N/claude-office OFFICE_CODEX_HOME=$N/codex
+python tools/office_transfer.py import ~/po-export.tar.gz            # 應印出「audit：完整，N 筆」
+OFFICE_MODE=projection .venv/bin/uvicorn main:app --port 8124        # 同一個終端機
+```
+
+打開 `http://127.0.0.1:8124/shell/`，對照原本的辦公室檢查：
+
+- 任務卡都在，點開內容完整。
+- 檔案卡上的常駐許可、驗收意見、🧠 記憶則數一樣。
+- 📈 班表效率、⏳ 等你這兩個面板的數字一樣。
+- 稽核面板顯示鏈完整。
+- `grep -c "<舊 repo 所在目錄>" $N/state.json` 結果是 0。
+
+接著做三項反向測試：
+
+1. 再匯一次，不應覆蓋任何檔。
+2. 改 `$N/team` 裡任一檔再匯入，應被拒絕並要求加 `--force`；加了 `--force` 之後，應先產生 `pre-import-backup-*.tar.gz`。
+3. 竄改匯出檔內容再匯入，應顯示校驗碼不符，而且一個檔都沒寫。
+
+收尾：關掉 8124 和這個終端機，重啟 8123，刪掉 `$N`。
+
+**第三層：真的第二台電腦**。照上面「怎麼用」做完，派一件小任務給一位員工，確認三件事：
+
+- 他會引用自己以前的記憶。
+- 他用得到已核准的常駐許可，不會再為同一個指令問你。
+- 他手上的憑證都是在新電腦重新登入的。
+
 ## 上雲
 
 匯出檔可以放到你自己的私有儲存當備份（它不含憑證，但含人設、帳本、記憶：請當成私人資料）。讓整個辦公室在雲端「執行」是另一件事——員工靠本機的 Claude Code／Codex 登入與沙箱、橋只接受本機連線——不在這份工具的範圍。
